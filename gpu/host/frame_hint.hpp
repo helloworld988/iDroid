@@ -14,7 +14,10 @@
 // So this process keeps one hint session of its threads, the way a game's renderer does, and
 // reports for each present the window drew how long the frame took from the compositor's swap
 // (ikernel's SwapEnd) to the window's picture of it. The target is three quarters of the
-// refresh period. After an idle gap the first report requests extra headroom (and notifies API
+// refresh period, or half of it at 80 Hz and above: a Xiaomi 18 Pro log at 90 Hz showed a
+// 13.6 ms median swap-to-picture against the 11.1 ms period, so the ordinary target left
+// the governor asking for less than the frame path needs to hold the beat (fork change).
+// A frame that misses its period also notifies a workload increase, at most once a second. After an idle gap the first report requests extra headroom (and notifies API
 // 36+ PowerHAL of both CPU and GPU workload increases via APerformanceHint_notifyWorkloadIncrease),
 // while the log keeps the measured time. A Pixel 11 Pro (PowerVR CXTP-48-1536) dragging its Home Screen
 // at 120 Hz showed 83 to 93 frames a second
@@ -89,8 +92,9 @@ class FrameHint {
         strncmp(comm, "rvg-ring0-", 10) == 0 || matches_worker("rvg-queue", 9) ||
         matches_worker("rvg-lane", 8) || strncmp(comm, "rvg-surfaces-", 13) == 0)
       return ThreadKind::kVgpu;
-    if (strncmp(comm, "reims-vgpu", 10) == 0 || strncmp(comm, "rvg-", 4) == 0)
-      return ThreadKind::kLibrary;
+    if (strncmp(comm, "reims-vgpu", 10) == 0 || strncmp(comm, "rvg-", 4) == 0 ||
+        strncmp(comm, "gpu-bg-", 7) == 0)
+      return ThreadKind::kLibrary;  // gpu-bg-: demoted background clients, never boosted
     return ThreadKind::kHost;
   }
 
@@ -130,7 +134,7 @@ class FrameHint {
     const int64_t now = seams_.now();
     if (threads_at_ < 0 || now - threads_at_ >= kThreadRefreshNs) update_threads(now);
     if (!session_) return;
-    const int64_t effective_target = (period_ns * 3) / 4;
+    const int64_t effective_target = period_ns <= 12500000 ? period_ns / 2 : (period_ns * 3) / 4;
     if (effective_target != target_ns_ && seams_.update_target(session_, effective_target) == 0)
       target_ns_ = effective_target;
     int64_t reported_ns = actual_ns;
@@ -138,6 +142,10 @@ class FrameHint {
       reported_ns = std::max(actual_ns, effective_target * 2);
       if (seams_.notify_workload_increase)
         seams_.notify_workload_increase(session_, true, true, "idroid-resume");
+    } else if (actual_ns > period_ns && seams_.notify_workload_increase &&
+               now - last_miss_notify_at_ >= kSecondNs) {
+      last_miss_notify_at_ = now;
+      seams_.notify_workload_increase(session_, true, true, "idroid-frame-miss");
     }
     last_report_at_ = now;
     seams_.report(session_, reported_ns);
@@ -358,6 +366,7 @@ class FrameHint {
   std::vector<int32_t> all_;   // this process's, as last read
   int64_t threads_at_ = -1;     // when they were last read
   int64_t last_report_at_ = -1;
+  int64_t last_miss_notify_at_ = -kSecondNs;
   int64_t target_ns_ = 0;
   int64_t since_ = 0;
   std::vector<int64_t> times_;

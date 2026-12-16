@@ -57,3 +57,18 @@ CPU-placement lines: a refused P-core pin under HyperOS cpuset, or a
 fallback driver, changes the diagnosis. Try 90 Hz vs 60 Hz vs Auto for
 one boot each and keep the steadiest; do not judge by the first minute
 (shader/pipeline compilation warms up).
+
+## 90 Hz frame-time work (2026-12-16 evening log)
+
+The fork build at 90 Hz still measured a 13.6 ms median swap-to-picture
+against the 11.1 ms period (frame-hint target 8.33 ms = 75% of the
+period), with background demotion confirmed working. Two changes follow
+from that log: at 80 Hz and above the ADPF target is now half the period
+and a missed frame notifies a CPU+GPU workload increase (throttled to
+once a second), asking HyperOS for more headroom; and `gpu-bg-` threads
+rank with background workers in the hint session, so the session no
+longer boosts the very clients demotion moved off the frame cores.
+Expect more heat/power at 90 Hz; whether the median reaches 11.1 ms is
+unverified until a new device log. Fixed signing still needs the
+`ANDROID_KEYSTORE` repository secret; without it each Actions build is
+signed with a one-off key and cannot install over the previous build.

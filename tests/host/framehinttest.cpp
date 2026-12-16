@@ -131,8 +131,8 @@ void test_frame_policy() {
   hint.report(3000000, 8000000);
   fake.now += 10000000;
   hint.report(3000000, 16000000);
-  check(fake.targets == std::vector<int64_t>({6000000, 12000000}), "target follows 75% of the frame period");
-  check(fake.reports == std::vector<int64_t>({5000000, 4000000, 12000000, 3000000}),
+  check(fake.targets == std::vector<int64_t>({4000000, 12000000}), "target is half the period at high refresh, 75% below it");
+  check(fake.reports == std::vector<int64_t>({5000000, 4000000, 8000000, 3000000}),
         "only the first frame after more than 250 ms idle gets a boost");
   fake.now = 1999999999;
   hint.report(5000000, 16000000);
@@ -323,6 +323,13 @@ void test_workload_increase_on_idle_resume() {
   fake.now += 10000000;
   hint.report(3000000, 8000000);
   check(fake.workload_increases.size() == 1, "active follow-up frames do not repeat workload increase");
+  hint.report(9000000, 8000000);
+  check(fake.workload_increases.size() == 2, "a frame missing its period notifies a workload increase");
+  fake.now += 10000000;
+  hint.report(9000000, 8000000);
+  check(fake.workload_increases.size() == 2, "miss notifications are throttled to once a second");
+  check(FrameHint::classify_comm("gpu-bg-cameracaptured") == FrameHint::ThreadKind::kLibrary,
+        "demoted background clients rank with background workers, not host threads");
 
   Fake legacy;
   g = &legacy;
@@ -333,7 +340,7 @@ void test_workload_increase_on_idle_resume() {
   legacy_hint.report(4000000, 8000000);
   legacy.now += 250000001;
   legacy_hint.report(3000000, 8000000);
-  check(legacy.reports == std::vector<int64_t>({4000000, 12000000}),
+  check(legacy.reports == std::vector<int64_t>({4000000, 8000000}),
         "without API 36 workload increase, idle resume still keeps boosted duration fallback");
 }
 
