@@ -4,6 +4,15 @@ cmake_minimum_required(VERSION 3.22)
 project(idroid LANGUAGES CXX ASM)
 
 # Android arm64 only: configure with the NDK toolchain (scripts/build.sh).
+
+# This fork only: a connector push dropped scripts/build-apk.sh's executable
+# bit (git mode 100644; upstream has 100755) and the connector's file tools
+# cannot set file modes, so the APK workflow could not run the script.
+# Restore the bit at configure time, which scripts/build.sh always reaches
+# before the workflow's APK step. Remove once the mode is fixed in git.
+if(NOT WIN32)
+  execute_process(COMMAND chmod +x "${CMAKE_SOURCE_DIR}/scripts/build-apk.sh")
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
