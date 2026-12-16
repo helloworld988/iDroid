@@ -592,11 +592,20 @@ final class Gpu {
 
     /**
      * The refresh rate Settings gives iOS from the next boot: as fast as the screen allows, or
-     * lowered to 60 or 30 Hz (steadier motion and less battery; the least work for a slow
+     * lowered to 90, 60 or 30 Hz (steadier motion and less battery; the least work for a slow
      * processor). The one source of the guest's --refresh, with allowedRate.
+     *
+     * Xiaomi 18 Pro (device "hongkong", HyperOS): with no saved choice the default is
+     * 60 Hz, not Auto. At Auto the guest beats at the panel's 120 Hz peak while
+     * HyperOS LTPO/power policy and the Metal-to-Vulkan translation rarely sustain
+     * it, so frames repeat and drop unevenly and the result reads as stutter.
+     * 60 Hz divides 120 Hz evenly, halves the guest/GPU frame work, and leaves
+     * headroom against thermal throttling; 90 Hz is there to try where 60 feels
+     * slow, and Auto remains one tap away in Settings. A saved choice always wins.
      */
     enum RefreshMode {
         AUTO(R.string.settings_refresh_auto, R.string.settings_refresh_auto_detail, 0),
+        HZ90(R.string.settings_refresh_90, R.string.settings_refresh_90_detail, 90),
         HZ60(R.string.settings_refresh_60, R.string.settings_refresh_60_detail, 60),
         HZ30(R.string.settings_refresh_30, R.string.settings_refresh_30_detail, 30);
 
@@ -617,13 +626,22 @@ final class Gpu {
         static RefreshMode current(Context c) {
             android.content.SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
             String saved = prefs.getString(PREF, null);
-            if (saved == null) return prefs.getBoolean(LEGACY_CAP_60, false) ? HZ60 : AUTO;
+            if (saved == null) {
+                if (prefs.getBoolean(LEGACY_CAP_60, false)) return HZ60;
+                return isXiaomi18Pro() ? HZ60 : AUTO;
+            }
             try { return valueOf(saved); }
             catch (IllegalArgumentException e) { return AUTO; }
         }
 
         void save(Context c) {
             c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+
+        /** The Xiaomi 18 Pro: HyperOS on the "hongkong" device. */
+        static boolean isXiaomi18Pro() {
+            return "hongkong".equalsIgnoreCase(Build.DEVICE)
+                    && "Xiaomi".equalsIgnoreCase(Build.MANUFACTURER);
         }
     }
 
