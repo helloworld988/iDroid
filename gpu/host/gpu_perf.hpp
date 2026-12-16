@@ -225,17 +225,31 @@ class GpuPerf {
   // Whether the thread took the whole placement: a process Android has restricted to another CPU
   // set can refuse the affinity, and a refusal is retried by the next scan. `refused` says which
   // call said no, when one did.
+  //
+  // Two fallbacks keep a partial placement from being none at all, which is what a restricted
+  // process (HyperOS's cpuset and priority ceiling are the seen case) otherwise gets every scan:
+  //
+  // - The render priority walks down a ladder (-8, then -4, then -2): a ceiling that refuses -8
+  //   often takes -4, and some priority beats none for a thread that wakes every frame. Only the
+  //   last refusal counts, so a thread placed at -4 is placed, not retried forever.
+  // - A refused P-set pin is retried once with the P set intersected with the CPUs that may run
+  //   *now*. The plan is made once, but the cpuset is not: Android narrows and widens it as the
+  //   app moves between foreground and background, and a mask naming a CPU outside the current
+  //   cpuset is refused whole even where most of it may run.
   bool boost_tid(int32_t tid, int nice_val, bool pin_p, Refusal* refused = nullptr) {
     Refusal r;
-    if (seams_.set_nice(tid, nice_val) != 0) {
+    if (!set_nice_ladder(tid, nice_val)) {
       r.refused = true;
       r.error = errno;
     }
     if (pin_p && plan_.has_p_cores && seams_.set_cpus(tid, plan_.cpus) != 0) {
-      // Both refused: the affinity is the one worth naming.
-      r.refused = true;
-      r.affinity = true;
-      r.error = errno;
+      const int error = errno;
+      if (!pin_allowed_subset(tid)) {
+        // Both refused: the affinity is the one worth naming.
+        r.refused = true;
+        r.affinity = true;
+        r.error = error;
+      }
     }
     if (refused) *refused = r;
     return !r.refused;
@@ -290,6 +304,42 @@ class GpuPerf {
   const GpuPlan& plan() const { return plan_; }
 
  private:
+  // The render priority, walking down from `nice_val` by halves toward -2 where a ceiling
+  // refuses the deeper value. errno is the last refusal's, for the caller's report.
+  bool set_nice_ladder(int32_t tid, int nice_val) {
+    for (int v = nice_val;; v /= 2) {
+      if (seams_.set_nice(tid, v) == 0) {
+        if (v != nice_val && nice_fallbacks_ < 3) {
+          ++nice_fallbacks_;
+          say_("the CPU placement: nice %d was refused for tid %d, nice %d taken instead",
+               nice_val, static_cast<int>(tid), v);
+        }
+        return true;
+      }
+      if (v >= -2) return false;
+    }
+  }
+
+  // The P set narrowed to the CPUs that may run now, pinned where that is a smaller, non-empty
+  // set than the plan's. False where it is the same set (already refused) or nothing may run.
+  bool pin_allowed_subset(int32_t tid) {
+    const std::vector<int> allowed = seams_.allowed();
+    if (allowed.empty()) return false;
+    const std::unordered_set<int> may_run(allowed.begin(), allowed.end());
+    std::vector<int> subset;
+    for (int c : plan_.cpus)
+      if (may_run.count(c)) subset.push_back(c);
+    if (subset.empty() || subset.size() == plan_.cpus.size()) return false;
+    if (seams_.set_cpus(tid, subset) != 0) return false;
+    if (pin_fallbacks_ < 3) {
+      ++pin_fallbacks_;
+      say_("the CPU placement: the P set was refused for tid %d, pinned to the %zu of it that "
+           "may run now instead",
+           static_cast<int>(tid), subset.size());
+    }
+    return true;
+  }
+
   // The plan, once, and its one line of log: init and the first scan both come through here, so
   // a host that never calls init still says which case it is in.
   void plan_locked() {
@@ -446,6 +496,8 @@ class GpuPerf {
   bool planned_ = false;
   int nice_refusals_ = 0;      // under lock: what a refusal of each call has said, three times each
   int affinity_refusals_ = 0;
+  int nice_fallbacks_ = 0;  // and what each fallback has said, likewise
+  int pin_fallbacks_ = 0;
   // Under lock: each thread already given render priority, by the name it had: a thread whose TID
   // the kernel gives to another is not mistaken for the one that had it.
   std::unordered_map<int32_t, std::string> boosted_;

@@ -37,6 +37,8 @@ struct Fake {
   std::vector<int> allowed;
   std::vector<GpuPerf::Thread> threads;
   bool refuse_nice = false, refuse_cpus = false;
+  int nice_floor = -20;   // a ceiling: nice values below this are refused
+  size_t max_pin = 0;     // a cpuset narrower than the plan: wider pins are refused
   std::chrono::steady_clock::time_point now{};
   int scans = 0;
   std::vector<std::pair<int32_t, int>> nices;               // each set_nice's thread and value
@@ -54,7 +56,7 @@ std::vector<GpuPerf::Thread> seam_threads() {
 }
 int seam_set_nice(int32_t tid, int nice_val) {
   g->nices.push_back({tid, nice_val});
-  if (g->refuse_nice) {
+  if (g->refuse_nice || nice_val < g->nice_floor) {
     errno = EPERM;
     return -1;
   }
@@ -62,7 +64,7 @@ int seam_set_nice(int32_t tid, int nice_val) {
 }
 int seam_set_cpus(int32_t tid, const std::vector<int>& cpus) {
   g->pins.push_back({tid, cpus});
-  if (g->refuse_cpus) {
+  if (g->refuse_cpus || (g->max_pin && cpus.size() > g->max_pin)) {
     errno = EINVAL;
     return -1;
   }
@@ -370,6 +372,46 @@ void test_refusal_budgets() {
 
 // A host that never calls init, which the service thread's first look used to be: the scan makes
 // the plan itself, and logs it exactly as init does.
+// A priority ceiling below -8 (HyperOS's is the seen case): the ladder takes what it can get,
+// and the thread counts as placed rather than being retried at every scan.
+void test_nice_ladder() {
+  Fake fake;
+  g = &fake;
+  fake.policies = sm8735();
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  fake.nice_floor = -4;
+  GpuPerf perf(seam_say, test_seams());
+  perf.init();
+  check(perf.boost_tid(101, -8, true), "a ceiling at -4 still places the thread");
+  check(fake.nices.size() == 2 && fake.nices[0].second == -8 && fake.nices[1].second == -4,
+        "by walking -8 down to -4");
+  check(logged("nice -8 was refused for tid 101, nice -4 taken instead") == 1, "and saying so");
+  fake.nice_floor = 0;
+  check(!perf.boost_tid(102, -8, false), "a ceiling at 0 refuses the whole ladder");
+  check(fake.nices.size() == 5, "after trying -8, -4 and -2");
+}
+
+// The cpuset narrows after the plan is made (the app leaves the foreground): the full P mask is
+// refused whole, and the pin that lands is the part of it that may run now.
+void test_pin_subset_fallback() {
+  Fake fake;
+  g = &fake;
+  fake.policies = sm8735();
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  GpuPerf perf(seam_say, test_seams());
+  perf.init();
+  fake.allowed = {0, 1, 2, 3};  // narrowed since init; 4 and 5 of the P set may not run
+  fake.max_pin = 4;
+  check(perf.boost_tid(101, -8, true), "a narrowed cpuset still pins the thread");
+  check(fake.pins.size() == 2 && joined(fake.pins[1].second) == "0,1,2,3",
+        "to the P CPUs that may run now");
+  check(logged("pinned to the 4 of it that may run now instead") == 1, "and saying so");
+  // Nothing of the P set may run: no subset to fall back to, and the refusal stands.
+  fake.allowed = {6, 7};
+  check(!perf.boost_tid(102, -8, true), "a cpuset off the P set entirely refuses");
+  check(fake.pins.size() == 3, "with no second pin tried");
+}
+
 void test_scan_without_init() {
   Fake fake;
   g = &fake;
@@ -436,6 +478,8 @@ int main() {
   test_placement_scan();
   test_refusal_log();
   test_refusal_budgets();
+  test_nice_ladder();
+  test_pin_subset_fallback();
   test_scan_without_init();
   test_no_plan_no_scan();
   test_frame_thread_names();

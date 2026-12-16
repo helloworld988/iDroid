@@ -3495,6 +3495,12 @@ int main(int argc, char** argv) {
       say("accept: %s", strerror(errno));
       return 1;
     }
+    // Roomier socket buffers than the default (~208 KiB): a reply carrying a library chunk or
+    // a reflection blob is larger than that, and a full buffer blocks this client's thread
+    // mid-frame while the guest drains it. Best effort: a refused size keeps the default.
+    int buf = 1 << 20;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buf, sizeof buf);
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buf, sizeof buf);
     static std::atomic<uint32_t> client_seq{0};
     uint32_t id = client_seq.fetch_add(1, std::memory_order_relaxed);
     std::thread([fd, id] {

@@ -16,6 +16,16 @@ translation rarely sustain that, and frames repeat/drop unevenly.
 - **90 Hz option** in Settings → Refresh rate, between Auto and 60, for
   trying a smoother beat without full 120 Hz work. Applies from the
   next boot, like the other rates.
+- **Placement fallbacks** in the GPU host (`gpu/host/gpu_perf.hpp`):
+  HyperOS can refuse the frame threads' nice -8 (priority ceiling) and
+  narrow the app's cpuset after the P-core plan is made, which used to
+  leave those threads with no placement at all, retried every scan. The
+  priority now walks down (-8 → -4 → -2) to what the ceiling takes, and
+  a refused P-set pin retries with the part of the P set that may run
+  now. The log says which fallback landed.
+- **Roomier GPU socket buffers** (1 MiB each way on accepted client
+  sockets): library-chunk and reflection replies exceed the default
+  buffer, and a full one blocks the client's thread mid-frame.
 
 ## HyperOS settings worth doing once
 
