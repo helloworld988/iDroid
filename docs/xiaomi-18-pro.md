@@ -26,6 +26,18 @@ translation rarely sustain that, and frames repeat/drop unevenly.
 - **Roomier GPU socket buffers** (1 MiB each way on accepted client
   sockets): library-chunk and reflection replies exceed the default
   buffer, and a full one blocks the client's thread mid-frame.
+- **Background GPU clients demoted.** A device log (v0.9, 2026-12-16)
+  showed the real shape of the lag: true GPU rendering, placement not
+  refused, but backboardd presenting a median ~40 fps with 25–100 ms
+  tail frames (swap→picture median 13.9 ms against a 12.5 ms budget),
+  while `cameracaptured` spent a median 464 ms/s of gpu-host CPU after
+  boot and `intents_helper` 217–320 ms/s later. Every client thread
+  had the frame threads' nice -8 P-core placement, so those daemons
+  preempted the frame they were delaying. Their host threads now run
+  at nice +10 off the P cores (`gpu-bg-` in the log); backboardd,
+  SpringBoard and apps keep the frame placement. The same log says
+  90 Hz (11.1 ms budget) is under the measured median — 60 Hz is the
+  steady choice on this device, 90 Hz is for experimenting only.
 
 ## HyperOS settings worth doing once
 

@@ -507,6 +507,7 @@ class Host {
             break;
           }
           client = new_client(fd);
+          place_client_thread(fd);
           if (peer && client) {
             std::lock_guard<std::mutex> hold(lock_);
             conn_clients_[peer->id] = client;
@@ -518,9 +519,12 @@ class Host {
         case gpulink::kAttach:
           if (client || !(client = attach(rq.client, rq.key))) {
             rp.result = kIOReturnNotOpen;
-          } else if (peer) {
-            std::lock_guard<std::mutex> hold(lock_);
-            conn_clients_[peer->id] = client;
+          } else {
+            place_client_thread(fd);
+            if (peer) {
+              std::lock_guard<std::mutex> hold(lock_);
+              conn_clients_[peer->id] = client;
+            }
           }
           break;
         case gpulink::kEventPort: {
@@ -1137,6 +1141,22 @@ class Host {
       fclose(f);
     }
     return std::to_string(cred.pid) + " " + name;
+  }
+
+  // A connection's thread, once its guest is known: a background daemon's (cameracaptured,
+  // intents_helper) is renamed gpu-bg- so the placement scan leaves it alone, and demoted off
+  // the frame threads' priority and P cores (GpuPerf::is_background_client says why). Every
+  // other client keeps the gpu-client- name and the frame placement.
+  void place_client_thread(int fd) {
+    const std::string peer = peer_name(fd);
+    if (!GpuPerf::is_background_client(peer)) return;
+    char name[16];
+    snprintf(name, sizeof name, "gpu-bg-%d", static_cast<int>(syscall(SYS_gettid)) % 10000);
+    pthread_setname_np(pthread_self(), name);
+    perf_.demote_tid(static_cast<int32_t>(syscall(SYS_gettid)));
+    say("the CPU placement: %s is a background client; its thread runs at nice 10 off the "
+        "frame cores",
+        peer.c_str());
   }
 
   Client* new_client(int peer) {

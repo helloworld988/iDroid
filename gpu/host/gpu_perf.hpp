@@ -295,10 +295,39 @@ class GpuPerf {
 
   // Whether `comm` is a thread whose work is a frame's: listed by name, because Linux truncates a
   // thread's comm to 15 bytes, and the background compile pool shares the window thread's prefix.
+  // A background client's thread (gpu-bg-, below) is explicitly not one, however it was named
+  // before its guest was known.
   static bool is_frame_thread(const std::string& comm) {
+    if (comm.compare(0, 7, "gpu-bg-") == 0) return false;
     const auto kind = FrameHint::classify_comm(comm.c_str());
     return kind == FrameHint::ThreadKind::kWindow || kind == FrameHint::ThreadKind::kFrame ||
            kind == FrameHint::ThreadKind::kVgpu || comm.compare(0, 11, "gpu-client-") == 0;
+  }
+
+  // Whether the guest at the other end of a client connection is a background daemon whose GPU
+  // work must not compete with the compositor's frame. `peer` is "pid comm" as the host reads
+  // it. Measured on a Xiaomi 18 Pro (2026-12-16 log): cameracaptured spent a median 464 ms/s
+  // of gpu-host CPU in the first minute after boot (thousands of submits, several pipelines
+  // refused NotImplemented) and intents_helper 217-320 ms/s later, while backboardd presented
+  // a median 40 fps with 25-100 ms tail frames. Every client thread used to get the same
+  // nice -8 P-core placement as backboardd's, so those daemons preempted the frame they were
+  // delaying. Only daemons seen doing this are listed; an app, SpringBoard and backboardd
+  // keep the frame placement.
+  static bool is_background_client(const std::string& peer) {
+    const size_t space = peer.find(' ');
+    const std::string comm = space == std::string::npos ? peer : peer.substr(space + 1);
+    return comm == "cameracaptured" || comm == "intents_helper";
+  }
+
+  // The opposite of boost_tid, for a background client's thread: Android's own background
+  // niceness (+10) and every CPU that may run, undoing a P-core pin a scan may already have
+  // given it before its guest was known. Best effort: a refusal leaves the thread as it was,
+  // which is no worse than before this existed.
+  bool demote_tid(int32_t tid) {
+    bool ok = seams_.set_nice(tid, 10) == 0;
+    const std::vector<int> allowed = seams_.allowed();
+    if (!allowed.empty() && seams_.set_cpus(tid, allowed) != 0) ok = false;
+    return ok;
   }
 
   const GpuPlan& plan() const { return plan_; }

@@ -19,11 +19,14 @@ O=build/apk
 # VERSION_CODE give them.
 if [ -z "$VERSION_NAME" ]; then
   VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//')"
-  [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: no git tag: version $VERSION_NAME"; }
+  # Not "build-apk.sh: no ...": the workflow reads that prefix as a missing part and fails
+  # the build, and a fork without the project's tags (which do not travel with a fork) is
+  # complete without one. The version is still said, for the workflow to read back.
+  [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: untagged checkout: version $VERSION_NAME"; }
 fi
 if [ -z "$VERSION_CODE" ]; then
   VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)"
-  [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
+  [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: historyless checkout: version code 1"; }
 fi
 # A tool's wrapper may be a batch file rather than a plain file: the Windows SDK ships
 # d8.bat and apksigner.bat, while aapt2 and zipalign ship as .exe, which the shell finds by

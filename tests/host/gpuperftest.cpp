@@ -463,6 +463,30 @@ void test_frame_thread_names() {
   }
   check(GpuPerf::is_frame_thread("gpu-client-0"), "guest requests are placed");
   check(!GpuPerf::is_frame_thread("gpu-host") && !GpuPerf::is_frame_thread(""), "and nothing else");
+  check(!GpuPerf::is_frame_thread("gpu-bg-1234"), "a background client's thread is not placed");
+}
+
+// The daemons a Xiaomi 18 Pro log caught spending gpu-host CPU at frame priority
+// (cameracaptured, intents_helper) are demoted; the compositor and apps are not.
+void test_background_client() {
+  check(GpuPerf::is_background_client("1234 cameracaptured"), "cameracaptured is background");
+  check(GpuPerf::is_background_client("1235 intents_helper"), "intents_helper is background");
+  check(!GpuPerf::is_background_client("1236 backboardd"), "backboardd keeps the frame");
+  check(!GpuPerf::is_background_client("1237 SpringBoard"), "and SpringBoard");
+  check(!GpuPerf::is_background_client("1238 MobileSafari"), "and an app");
+  check(!GpuPerf::is_background_client("?"), "and an unknown peer");
+
+  Fake fake;
+  g = &fake;
+  fake.policies = sm8735();
+  fake.allowed = {0, 1, 2, 3, 4, 5, 6, 7};
+  GpuPerf perf(seam_say, test_seams());
+  perf.init();
+  check(perf.demote_tid(101), "a background thread takes the demotion");
+  check(fake.nices == std::vector<std::pair<int32_t, int>>({{101, 10}}),
+        "at Android's background niceness");
+  check(fake.pins.size() == 1 && joined(fake.pins[0].second) == "0,1,2,3,4,5,6,7",
+        "and off the P set, onto every CPU that may run");
 }
 
 }  // namespace
@@ -483,6 +507,7 @@ int main() {
   test_scan_without_init();
   test_no_plan_no_scan();
   test_frame_thread_names();
+  test_background_client();
   printf("%s: %d failure(s)\n", failures ? "FAIL" : "ok", failures);
   return failures != 0;
 }
